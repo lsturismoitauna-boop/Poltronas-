@@ -29,6 +29,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{border-bottom:1px
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-app-compat.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-firestore-compat.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-auth-compat.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script>
 // ====== COLE AQUI A CONFIGURAÇÃO DO SEU FIREBASE (Configurações do projeto > Seus apps > Web) ======
 var CFG={apiKey:"AIzaSyC-oeb0ibkAXxoFi00AZvRV_aOIss4b1ss",authDomain:"ls-tur-poltronas.firebaseapp.com",projectId:"ls-tur-poltronas",appId:"1:563176792178:web:678ab3a43d4527633e62eb"};
@@ -45,7 +46,7 @@ var BUS={
 function total(b){var n=0;BUS[b].decks.forEach(function(d){d.r.forEach(function(r){r.forEach(function(c){if(c!=='WC'&&c!==null)n++})})});return n}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 var A=document.getElementById('app'),Q=new URLSearchParams(location.search),VID=Q.get('v'),unsubs=[];
-function clear(){unsubs.forEach(function(u){u()});unsubs=[]}
+function clear(){unsubs.forEach(function(u){u()});unsubs=[];if(window._lsQrScanner){var q=window._lsQrScanner;window._lsQrScanner=null;q.stop().catch(function(){}).then(function(){q.clear().catch(function(){});});}}
 function mapHtml(b,occ,sel){var h='';BUS[b].decks.forEach(function(d){h+=(d.t?'<h2>'+d.t+'</h2>':'')+'<div class="bus"><div class="front">▲ frente / motorista</div>';
 d.r.forEach(function(r){h+='<div class="row">';r.forEach(function(c,i){if(i==2)h+='<span></span>';if(c===null){h+='<span></span>';return}if(c==='WC'){if(i==2)h+='<div class="w">WC</div>';return}
 h+='<button class="s'+(occ[c]?' o':'')+(sel===c?' x':'')+'" data-n="'+c+'">'+c+'</button>'});h+='</div>'});h+='</div>'});return h}
@@ -158,6 +159,39 @@ function tripView(id){clear();
    Object.keys(res).forEach(function(k){var r=res[k];if(!r.h)L.push({nome:r.nome,tel:r.tel||'',cid:r.cidade||'',seat:k,emb:!!r.emb,h:'',ref:base+'/reservas/'+k})});
    return L.sort(function(a,b){return a.nome.localeCompare(b.nome)});
   }
+  var qrScanner=null,qrBusy=false;
+  function qrMsg(html,cls){var el=document.getElementById('qr-feedback');if(el)el.innerHTML='<div class="card '+(cls||'')+'" style="margin-top:10px">'+html+'</div>';}
+  function pararLeitorQR(){if(qrScanner){var z=qrScanner;qrScanner=null;window._lsQrScanner=null;z.stop().catch(function(){}).then(function(){z.clear().catch(function(){});});}}
+  function processarQR(texto){
+   if(qrBusy)return;qrBusy=true;pararLeitorQR();
+   var p=String(texto||'').trim().split('|');
+   if(p.length!==3||p[0]!=='LSTUR1'||!p[1]||!/^[a-f0-9]{64}$/i.test(p[2])){qrMsg('<b>QR Code inválido.</b><br>Este código não pertence ao padrão de embarque da LS TUR.','err');qrBusy=false;return;}
+   if(p[1]!==id){qrMsg('<b>⚠️ QR Code de outra viagem.</b><br>O passageiro pertence a outra viagem. Nenhum embarque foi registrado.','err');qrBusy=false;return;}
+   var hash=p[2],passRef=db.doc(base+'/passageiros/'+hash),guestRef=db.doc(base+'/convidados/'+hash);
+   Promise.all([passRef.get(),guestRef.get()]).then(function(sn){
+    if(!sn[0].exists){qrMsg('<b>Passageiro não encontrado.</b><br>Confira se o QR Code é válido e se a lista foi sincronizada. Nenhuma alteração foi feita.','err');qrBusy=false;return;}
+    var d=sn[0].data()||{},g=sn[1].exists?(sn[1].data()||{}):{},seat='';
+    Object.keys(res).some(function(k){if(res[k]&&res[k].h===hash){seat=k;return true;}return false;});
+    seat=seat||g.seat||'';
+    if(d.emb){qrMsg('<b>⚠️ Passageiro já confirmado no embarque.</b><br>'+esc(d.nome||'')+(seat?' · Poltrona '+esc(seat):'')+'<br>Registro anterior: '+(d.embT&&d.embT.toDate?d.embT.toDate().toLocaleString('pt-BR'):'já consta como embarcado')+'.','err');qrBusy=false;return;}
+    var cidade=d.cidade||'Não informada';
+    qrMsg('<b>Confira os dados antes de confirmar:</b><p><b>Passageiro:</b> '+esc(d.nome||'—')+'<br><b>Viagem:</b> '+esc(v.nome||'—')+'<br><b>Poltrona:</b> '+(seat?esc(seat):'Sem poltrona')+'<br><b>Cidade de embarque:</b> '+esc(cidade)+'</p><button class="p" id="qrConfirmar">✅ Confirmar embarque deste passageiro</button><button id="qrRecusar" style="margin-top:8px">Não confirmar / voltar a escanear</button>','');
+    document.getElementById('qrConfirmar').onclick=function(){
+     var b=this;b.disabled=true;b.textContent='Salvando confirmação…';
+     passRef.update({emb:true,embT:TS(),embConfirmadoPor:auth.currentUser?auth.currentUser.uid:null,embOrigem:'qr'}).then(function(){
+      if(navigator.vibrate)navigator.vibrate([100,60,100]);
+      qrMsg('<b>✅ Embarque confirmado!</b><br>'+esc(d.nome||'')+' foi registrado somente após sua confirmação.','');qrBusy=false;draw();
+     }).catch(function(e){b.disabled=false;b.textContent='✅ Confirmar embarque deste passageiro';qrMsg('<b>Não foi possível salvar a confirmação.</b><br>Nenhum embarque foi considerado concluído. Verifique a conexão e tente novamente.','err');console.error(e);qrBusy=false;});
+    };
+    document.getElementById('qrRecusar').onclick=function(){qrBusy=false;qrMsg('Passageiro não confirmado. Nenhuma alteração foi feita.','');};
+   }).catch(function(e){qrMsg('<b>Erro ao consultar o QR Code.</b><br>Nenhuma alteração foi feita. Verifique a conexão.','err');console.error(e);qrBusy=false;});
+  }
+  function iniciarLeitorQR(){
+   if(typeof Html5Qrcode==='undefined'){qrMsg('Não foi possível carregar o leitor de QR Code. Confira a conexão com a internet.','err');return;}
+   var box=document.getElementById('qr-reader');if(!box)return;
+   box.innerHTML='';qrBusy=false;qrScanner=new Html5Qrcode('qr-reader');
+   qrScanner.start({facingMode:'environment'},{fps:10,qrbox:{width:240,height:240}},processarQR,function(){}).catch(function(e){qrScanner=null;window._lsQrScanner=null;qrMsg('Não consegui abrir a câmera. Permita o acesso à câmera e use o sistema em uma conexão HTTPS. '+esc(e&&e.message||''),'err');});
+  }
   function lista(){
    var L=items(),com=L.filter(function(i){return i.seat}).sort(function(a,b){return a.seat-b.seat}),sem=L.filter(function(i){return !i.seat}),colo=v.colo||0,tot=L.length+colo;
    function tr(i){return '<tr><td><b>'+(i.seat||'—')+'</b></td><td>'+esc(i.nome)+'</td><td>'+esc(i.cid)+'</td><td>'+esc(i.tel)+'</td></tr>'}
@@ -184,7 +218,9 @@ function tripView(id){clear();
    var cities=Object.keys(cm).sort();
    var cs=cities.map(function(c){return '<div class="tr"><span>'+esc(c)+'</span><span>'+cm[c][1]+' de '+cm[c][0]+' embarcaram</span></div>'}).join('');
    A.innerHTML='<p><a href="#" id="bk">← Voltar</a></p><h1>'+esc(v.nome)+'</h1><p class="sub">'+BUS[v.onibus].nome+'</p><div class="card">'+stats(v.onibus,occ)+mapHtml(v.onibus,occ,null)+'<p class="note">Toque numa livre para reservar manualmente; toque numa ocupada para liberar.</p></div>'+
-   '<div class="card"><h2>Escolha de poltronas · '+((v.fechada||(v.limite&&new Date()>v.limite.toDate()))?'🔒 encerrada':'🟢 aberta')+'</h2><button class="p" id="fc2">'+(v.fechada?'Reabrir escolha':'Encerrar escolha agora')+'</button><label>Prazo (opcional, até o fim do dia)</label><input type="date" id="dl" value="'+lim()+'"><button id="sd" style="margin-top:8px">Salvar prazo</button><p class="note">Apague a data e salve para remover o prazo.</p></div>'+'<div class="card"><h2>Embarque · '+emb+' de '+L.length+' embarcaram</h2><button class="sm" id="lb">Lista de embarque (imprimir / copiar)</button>'+cs+'<label>Cidade</label><select id="fc"><option value="">Todas</option>'+cities.map(function(c){return '<option'+(c===FC?' selected':'')+'>'+esc(c)+'</option>'}).join('')+'</select><label>Situação</label><select id="fs"><option value="">Todos</option><option value="n"'+(FS==='n'?' selected':'')+'>Não embarcaram</option><option value="e"'+(FS==='e'?' selected':'')+'>Embarcaram</option></select><label>Buscar nome</label><input id="qs"><p class="note">'+sc+' de '+L.length+' já escolheram poltrona.</p><div id="pl"></div></div>'+
+   '<div class="card"><h2>Escolha de poltronas · '+((v.fechada||(v.limite&&new Date()>v.limite.toDate()))?'🔒 encerrada':'🟢 aberta')+'</h2><button class="p" id="fc2">'+(v.fechada?'Reabrir escolha':'Encerrar escolha agora')+'</button><label>Prazo (opcional, até o fim do dia)</label><input type="date" id="dl" value="'+lim()+'"><button id="sd" style="margin-top:8px">Salvar prazo</button><p class="note">Apague a data e salve para remover o prazo.</p></div>'+
+   '<div class="card"><h2>📷 Conferência de embarque por QR Code</h2><p class="note">Escaneie o código do passageiro. O sistema mostrará viagem, nome, poltrona e cidade; o embarque só será registrado depois da sua confirmação.</p><button class="p" id="startQr">Abrir câmera e escanear QR Code</button><button id="stopQr" style="margin-top:8px">Fechar câmera</button><div id="qr-reader" style="width:100%;max-width:360px;margin:12px auto 0"></div><div id="qr-feedback"></div></div>'+
+   '<div class="card"><h2>Embarque · '+emb+' de '+L.length+' embarcaram</h2><button class="sm" id="lb">Lista de embarque (imprimir / copiar)</button>'+cs+'<label>Cidade</label><select id="fc"><option value="">Todas</option>'+cities.map(function(c){return '<option'+(c===FC?' selected':'')+'>'+esc(c)+'</option>'}).join('')+'</select><label>Situação</label><select id="fs"><option value="">Todos</option><option value="n"'+(FS==='n'?' selected':'')+'>Não embarcaram</option><option value="e"'+(FS==='e'?' selected':'')+'>Embarcaram</option></select><label>Buscar nome</label><input id="qs"><p class="note">'+sc+' de '+L.length+' já escolheram poltrona.</p><div id="pl"></div></div>'+
    '<div class="card"><h2>Importar lista de passageiros</h2><p class="note">Um por linha: nome;telefone;cidade. Só quem tem poltrona. O cliente digita o nome dele para escolher.</p><textarea id="ta" rows="5" placeholder="Maria da Silva;11999990000;Itaúna"></textarea><label>ou escolha um arquivo (.csv ou .txt)</label><input type="file" id="fl" accept=".csv,.txt,text/csv,text/plain"><button class="p" id="im">Importar</button><p class="note">'+esc(M)+'</p></div>';
    var ta=document.getElementById('ta');ta.value=T;ta.oninput=function(){T=ta.value};
    document.getElementById('fl').onchange=function(e){var f=e.target.files[0];if(!f)return;var r=new FileReader();r.onload=function(){T=r.result;draw()};r.readAsText(f)};
@@ -199,6 +235,10 @@ function tripView(id){clear();
    A.querySelectorAll('.s').forEach(function(b){b.onclick=function(){var k=b.dataset.n;
     if(occ[k]){if(confirm('Liberar a poltrona '+k+'?')){var x=db.batch();x.delete(db.doc(base+'/ocupadas/'+k));x.delete(db.doc(base+'/reservas/'+k));if(res[k]&&res[k].h)x.update(db.doc(base+'/convidados/'+res[k].h),{seat:null});x.commit()}}
     else{var nome=prompt('Nome do passageiro na poltrona '+k+':');if(!nome)return;var y=db.batch();y.set(db.doc(base+'/ocupadas/'+k),{t:TS()});y.set(db.doc(base+'/reservas/'+k),{nome:nome,tel:'',t:TS()});y.commit()}}});
+   var pendentesQR=L.filter(function(i){return !i.emb;});
+   var pendBox=document.createElement('div');pendBox.className='card';pendBox.innerHTML='<h2>⚠️ Passageiros ainda não confirmados</h2><p><b>'+pendentesQR.length+'</b> pendente(s) de '+L.length+' passageiro(s).</p>'+(pendentesQR.length?pendentesQR.map(function(i){return '<div class="tr"><span>'+esc(i.nome)+'<br><span class="note">'+esc(i.cid||'Sem cidade')+(i.seat?' · poltrona '+esc(i.seat):' · sem poltrona')+'</span></span><b style="color:#dc2626">Pendente</b></div>';}).join(''):'<p class="note">Todos os passageiros foram confirmados.</p>');
+   var resumo=document.getElementById('pl');if(resumo&&resumo.parentNode)resumo.parentNode.insertBefore(pendBox,resumo);
+   var start=document.getElementById('startQr'),stop=document.getElementById('stopQr');if(start)start.onclick=iniciarLeitorQR;if(stop)stop.onclick=pararLeitorQR;
    paint();
   }
   unsubs.push(db.collection(base+'/ocupadas').onSnapshot(function(s){occ={};s.forEach(function(x){occ[x.id]=1});draw()}));
